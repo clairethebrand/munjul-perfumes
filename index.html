@@ -497,7 +497,7 @@ function buyEl(pr,inModal){
   const a=document.createElement('a'); a.className='btn'; a.href=ORDER_URL; a.target='_blank'; a.rel='noopener';
   a.textContent=pr.price?'Order on Instagram':'Ask for price'; a.addEventListener('click',e=>e.stopPropagation()); return a;
 }
-function openModal(pr,buy){
+function openModal(pr,buy){resetPay();
   lastFocus=document.activeElement; curPr=pr;
   $('#mImg').textContent=''; $('#mImg').appendChild(media(pr,true));
   $('#mName').textContent=pr.name;
@@ -511,14 +511,19 @@ function openModal(pr,buy){
 function closeModal(){modal.classList.remove('on');modal.setAttribute('aria-hidden','true');if(lastFocus&&lastFocus.focus)lastFocus.focus()}
 function updTotal(){const q=Math.max(1,Math.min(10,parseInt($('#cQty').value)||1));$('#mTotal').textContent='Total: ₦'+(curPr.amt*q).toLocaleString('en-NG')}
 $('#cQty').addEventListener('input',updTotal);
+function resetPay(){const go=$('#cGo');if(go){go.disabled=false;go.textContent='Pay securely'}}
+addEventListener('pageshow',resetPay);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')resetPay()});
 $('#mForm').addEventListener('submit',async e=>{
   e.preventDefault(); const err=$('#mErr'), go=$('#cGo'); err.textContent=''; go.disabled=true; go.textContent='One moment';
+  const ctl=(typeof AbortController==='function')?new AbortController():null; const tm=setTimeout(()=>{if(ctl)ctl.abort()},20000);
   try{
-    const r=await fetch(PAY_ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:curPr.id,qty:Math.max(1,Math.min(10,parseInt($('#cQty').value)||1)),name:$('#cName').value.trim(),email:$('#cEmail').value.trim(),phone:$('#cPhone').value.trim(),address:$('#cAddr').value.trim(),ret:location.origin+location.pathname})});
-    const j=await r.json(); if(j&&j.url){location.href=j.url;return}
+    const r=await fetch(PAY_ENDPOINT,{method:'POST',signal:ctl?ctl.signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify({id:curPr.id,qty:Math.max(1,Math.min(10,parseInt($('#cQty').value)||1)),name:$('#cName').value.trim(),email:$('#cEmail').value.trim(),phone:$('#cPhone').value.trim(),address:$('#cAddr').value.trim(),ret:location.origin+location.pathname})});
+    const j=await r.json(); clearTimeout(tm);
+    if(j&&typeof j.url==='string'&&/^https:\/\/checkout\.paystack\.com\//.test(j.url)){location.href=j.url;return}
     err.textContent=(j&&j.error)||'Something went wrong. Please try again or order on Instagram.';
-  }catch(x){err.textContent='Could not reach the payment service. Please try again or order on Instagram.'}
-  go.disabled=false; go.textContent='Pay securely';
+  }catch(x){err.textContent=(x&&x.name==='AbortError')?'The payment service is taking too long. Please try again.':'Could not reach the payment service. Please try again or order on Instagram.'}
+  clearTimeout(tm); resetPay();
 });
 $('#mClose').addEventListener('click',closeModal);
 modal.addEventListener('click',e=>{if(e.target===modal)closeModal()});
@@ -671,7 +676,18 @@ async function init(){
   await Promise.all([logo,glass,oil,cap,labelEl].map(i=>i.decode?i.decode().catch(()=>{}):0));
   if(document.fonts&&document.fonts.ready)try{await document.fonts.ready}catch(e){}
   buildCatalog(); buildFinder();
-  try{const q=new URLSearchParams(location.search); if(q.get('reference')||q.get('trxref')){const d=document.createElement('div');d.className='thanks';d.setAttribute('role','status');d.textContent='Thank you for your order. We will confirm your delivery details shortly.';document.body.appendChild(d);setTimeout(()=>d.remove(),9000)}}catch(e){}
+  try{const q=new URLSearchParams(location.search); const ref=q.get('reference')||q.get('trxref'); if(ref){
+    try{history.replaceState(null,'',location.pathname+location.hash)}catch(e){}
+    const d=document.createElement('div');d.className='thanks';d.setAttribute('role','status');d.textContent='Checking your payment...';document.body.appendChild(d);
+    (async()=>{let ok=false,msg;
+      try{const r=await fetch(PAY_ENDPOINT+'/verify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reference:ref})});const j=await r.json();
+        if(j&&j.status==='success'){ok=true;msg='Payment confirmed'+(j.scent?' for '+j.scent:'')+'. Thank you! We will contact you shortly about delivery.'}
+        else if(j&&j.status==='review'){ok=true;msg='We have received your payment and will confirm your order shortly. Thank you!'}
+        else msg='Your payment was not completed, so you have not been charged. You can try again with the Pay securely button.';
+      }catch(e){msg='We could not check your payment just now. If you paid, we will confirm your order by phone or email.'}
+      d.textContent=msg; if(!ok)d.style.borderColor='#c0392b'; resetPay(); setTimeout(()=>d.remove(),12000);
+    })();
+  }}catch(e){}
   layout(); await buildParticles(); ready=true; shown=curP(); render(shown);
   if(!reduce&&window.scrollY<24){setTimeout(()=>{if(!engaged&&window.scrollY<24&&!AP.on)startAuto()},1500)}
 }
